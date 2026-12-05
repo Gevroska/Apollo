@@ -27,7 +27,7 @@
         <a class="nav-link" :class="{active: currentTab === '#PIN'}" href="#PIN" @click.prevent="switchTab('PIN')">{{ $t('pin.pin_pairing') }}</a>
       </li>
     </ul>
-    <PairingApproval v-if="currentTab === '#PIN'" @submitted="pairingSubmitted" />
+    <pairing-approval v-if="currentTab === '#PIN'" @submitted="pairingSubmitted"></pairing-approval>
     <form v-else class="form d-flex flex-column align-items-center" @submit.prevent="requestOTP">
       <div class="card flex-column d-flex p-4 mb-4">
         <div v-show="editingHost || (otp && hostAddr)" id="qrRef"></div>

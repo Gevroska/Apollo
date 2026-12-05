@@ -1,24 +1,17 @@
-name: Apollo 0.4.7 Windows validation and release
+name: Apollo 0.4.7.1 Windows validation and prerelease
 
 on:
   push:
-    branches: [release/0.4.7]
-    tags: ['v0.4.7', 'v0.4.7-beta.*']
+    branches: [release/0.4.7.1]
   pull_request:
-    branches: [release/0.4.7]
-  workflow_dispatch:
-    inputs:
-      publish_stable:
-        description: Publish v0.4.7 after all validation gates
-        type: boolean
-        default: false
+    branches: [release/0.4.7.1]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Apollo 0.4.7 Windows validation
+    name: Apollo 0.4.7.1 Windows validation
     runs-on: windows-2022
     defaults:
       run:
@@ -26,7 +19,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     env:
-      BRANCH: release/0.4.7
+      BRANCH: release/0.4.7.1
       COMMIT: ${{ github.sha }}
       CLONE_URL: https://github.com/Gevroska/Apollo.git
     steps:
@@ -41,11 +34,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '0.4.7'
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $version = $env:GITHUB_REF_NAME.TrimStart('v')
-            if ($version -notmatch '^0\.4\.7(?:-beta\.\d+)?$') { throw 'Unexpected release version' }
-          }
+          $version = '0.4.7.1-beta.1'
           git merge-base --is-ancestor 8d789be463ef72cadb1ba16e202896b11ea7664b HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Release does not descend from the approved hotfix' }
           $changed = @(git diff --name-only 8d789be463ef72cadb1ba16e202896b11ea7664b HEAD -- third-party)
@@ -110,8 +99,7 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
 
-      - name: Restore beta.4 package versions for stable publication
-        if: env.BUILD_VERSION == '0.4.7'
+      - name: Restore the Windows packages used for 0.4.7
         shell: pwsh
         env:
           APOLLO_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -143,18 +131,12 @@ jobs:
           fi
           pacman -Q > windows-packages.txt
           git rev-parse HEAD > build-commit.txt
-          if [[ "$BUILD_VERSION" == "0.4.7" ]]; then
-            beta="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.4.7-beta.4"
-            curl --fail --location --silent --show-error "$beta/windows-packages.txt" -o beta-packages.txt
-            git diff --no-index -- beta-packages.txt windows-packages.txt
-          else
-            # This corrective beta keeps beta.3's resolved JavaScript graph.
-            # MSYS2 toolchain changes are recorded in the new package manifest.
-            beta="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.4.7-beta.3"
-          fi
-          curl --fail --location --silent --show-error "$beta/npm-resolved-lock.json" -o package-lock.json
-          curl --fail --location --silent --show-error "$beta/npm-lock.sha256" -o beta-npm-lock.sha256
-          sha256sum -c beta-npm-lock.sha256
+          stable="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.4.7"
+          curl --fail --location --silent --show-error "$stable/windows-packages.txt" -o stable-packages.txt
+          git diff --no-index -- stable-packages.txt windows-packages.txt
+          curl --fail --location --silent --show-error "$stable/npm-resolved-lock.json" -o package-lock.json
+          curl --fail --location --silent --show-error "$stable/npm-lock.sha256" -o stable-npm-lock.sha256
+          sha256sum -c stable-npm-lock.sha256
           sha256sum package-lock.json > npm-lock.sha256
 
       - name: Regression gate self-tests
@@ -163,8 +145,8 @@ jobs:
           python -m unittest discover -s ci -p 'test_*.py'
           if ($LASTEXITCODE -ne 0) { throw 'Regression gate self-tests failed' }
 
-      - name: Pairing approval Web UI regressions
-        run: node --test tests/web/pairing-approval.test.mjs
+      - name: Web UI unit regressions
+        run: node --test tests/web/pairing-approval.test.mjs tests/web/apollo-version.test.mjs
 
       - name: Configure test executable
         run: cmake -B build-tests -G Ninja -S . -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DTEST_COVERAGE=OFF
@@ -277,12 +259,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'NSIS executable extraction failed' }
           $exe = Join-Path $extracted 'sunshine.exe'
           $metadata = (Get-Item $exe).VersionInfo
-          if ($metadata.FileMajorPart -ne 0 -or $metadata.FileMinorPart -ne 4 -or $metadata.FileBuildPart -ne 7) {
+          if ($metadata.FileMajorPart -ne 0 -or $metadata.FileMinorPart -ne 4 -or $metadata.FileBuildPart -ne 7 -or $metadata.FilePrivatePart -ne 1) {
             throw 'Installed executable has an incorrect numeric version'
           }
-          if ($metadata.ProductVersion -notlike "*$env:BUILD_VERSION*") { throw 'Installed product version mismatch' }
+          if ($metadata.ProductVersion -cne $env:BUILD_VERSION -or $metadata.FileVersion -cne $env:BUILD_VERSION) { throw 'Installed version mismatch' }
           (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() + '  sunshine.exe (installed)' | Set-Content installed-executable.sha256
           if (Test-Path 'config/sunshine_state.json') { throw 'Tests wrote to repository default state' }
+
+      - name: Open the packaged pairing page in a browser
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $extracted = Join-Path $env:RUNNER_TEMP 'apollo-packaged-web'
+          $browserTests = Join-Path $env:RUNNER_TEMP 'apollo-browser-tests'
+          & 7z x build/cpack_artifacts/Apollo.exe "-o$extracted" 'assets/web/*' -y
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS Web UI extraction failed' }
+          npm install --prefix $browserTests --no-package-lock --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+          if ($LASTEXITCODE -ne 0) { throw 'Browser test dependency installation failed' }
+          $env:APOLLO_PLAYWRIGHT = Join-Path $browserTests 'node_modules/playwright-core'
+          node --test tests/web/pairing-page.test.mjs
+        env:
+          APOLLO_WEB_ROOT: ${{ runner.temp }}/apollo-packaged-web/assets/web
 
       - name: Collect installer and SHA-256 checksums
         run: |
@@ -309,7 +306,7 @@ jobs:
   release:
     # Explicit publication requested in the release-branch commit message.
     # All existing validation/build/packaging gates remain mandatory via needs.
-    if: startsWith(github.ref, 'refs/tags/v0.4.7') || (github.event_name == 'workflow_dispatch' && inputs.publish_stable && github.ref == 'refs/heads/release/0.4.7') || (github.event_name == 'push' && github.ref == 'refs/heads/release/0.4.7' && contains(github.event.head_commit.message, '[publish-0.4.7]'))
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/0.4.7.1' && contains(github.event.head_commit.message, '[publish-0.4.7.1-beta.1]')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -334,8 +331,7 @@ jobs:
             gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > tag.json
           fi
           test "$(python -c 'import json; print(json.load(open("tag.json"))["object"]["sha"])')" = "$GITHUB_SHA"
-          prerelease=()
-          if [[ "$VERSION" == *-beta.* ]]; then prerelease=(--prerelease); fi
+          test "$VERSION" = '0.4.7.1-beta.1'
           gh release create "$tag" \
             "release-artifacts/Apollo-$VERSION.exe" \
             release-artifacts/SHA256SUMS.txt \
@@ -344,5 +340,5 @@ jobs:
             release-artifacts/build-commit.txt \
             release-artifacts/npm-lock.sha256 \
             release-artifacts/npm-resolved-lock.json \
-            --verify-tag --title "Apollo $VERSION" "${prerelease[@]}" \
-            --notes-file docs/release-0.4.7.md
+            --verify-tag --title "Apollo $VERSION" --prerelease --latest=false \
+            --notes-file docs/release-0.4.7.1-beta.1.md

@@ -123,16 +123,13 @@
     },
     computed: {
       installedVersionNotStable() {
-        if (!this.githubVersion || !this.version) {
-          return false;
-        }
-        return this.version.isGreater(this.githubVersion);
+        return this.version?.isPrerelease ?? false;
       },
       stableBuildAvailable() {
         if (!this.githubVersion || !this.version) {
           return false;
         }
-        return this.githubVersion.isGreater(this.version);
+        return this.githubVersion.isGreater(this.version, true);
       },
       preReleaseBuildAvailable() {
         if (!this.preReleaseVersion || !this.githubVersion || !this.version) {

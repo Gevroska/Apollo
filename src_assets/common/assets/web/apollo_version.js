@@ -17,7 +17,7 @@ class ApolloVersion {
     this.versionMajor = this.versionParts ? this.versionParts[0] : null;
     this.versionMinor = this.versionParts ? this.versionParts[1] : null;
     this.versionPatch = this.versionParts ? this.versionParts[2] : null;
-    this.versionIncremental = this.versionParts ? this.versionParts[3] : null;
+    this.isPrerelease = Number.isFinite(this.versionParts?.[4]);
   }
 
   parseVersion(version) {
@@ -30,15 +30,15 @@ class ApolloVersion {
     }
 
     const [mainVer, incrementalVer] = v.split('-');
-    const versionParts = mainVer.split('.').map(i => parseInt(i, 10));
+    const [major, minor, patch, revision] = mainVer.split('.');
+    const versionParts = [major, minor, patch].map(Number);
+    // Keep the fourth release component separate from the prerelease sequence.
+    versionParts.push(/^\d{1,5}$/.test(revision) ? Number(revision) : 0);
     if (incrementalVer) {
       const [prefix, verStr] = incrementalVer.split('.');
-      let incremental = parseInt(verStr, 10);
-      if (prefix === 'beta') {
-        // we couldn't have 2^16 alpha versions?
-        incremental <<= 16;
+      if (prefix === 'alpha' || prefix === 'beta' || prefix === 'rc') {
+        versionParts.push(['alpha', 'beta', 'rc'].indexOf(prefix), parseInt(verStr, 10));
       }
-      versionParts.push(incremental);
     }
 
     return versionParts;
@@ -57,12 +57,18 @@ class ApolloVersion {
     if (!this.versionParts || !otherVersionParts) {
       return false;
     }
-    for (let i = 0; i < Math.min(checkIncremental && 4 || 3, this.versionParts.length, otherVersionParts.length); i++) {
+    for (let i = 0; i < 4; i++) {
       if (this.versionParts[i] > otherVersionParts[i]) {
         return true;
       } else if (this.versionParts[i] < otherVersionParts[i]) {
         return false;
       }
+    }
+    if (checkIncremental) {
+      const thisStage = this.versionParts[4] ?? Infinity;
+      const otherStage = otherVersionParts[4] ?? Infinity;
+      if (thisStage !== otherStage) return thisStage > otherStage;
+      return this.versionParts[5] > otherVersionParts[5];
     }
     return false;
   }

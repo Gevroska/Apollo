@@ -1,5 +1,6 @@
 # Set build variables if env variables are defined
 # These are used in configured files such as manifests for different packages
+set(APOLLO_NUMERIC_VERSION "${PROJECT_VERSION}")
 if(DEFINED ENV{BRANCH})
     set(GITHUB_BRANCH $ENV{BRANCH})
 endif()
@@ -24,6 +25,7 @@ if((DEFINED ENV{BRANCH}) AND (DEFINED ENV{BUILD_VERSION}))  # cmake-lint: disabl
         MESSAGE("Got from CI '$ENV{BRANCH}' branch and version '$ENV{BUILD_VERSION}'")
         set(PROJECT_VERSION $ENV{BUILD_VERSION})
         string(REGEX REPLACE "^v" "" PROJECT_VERSION ${PROJECT_VERSION})  # remove the v prefix if it exists
+        set(APOLLO_NUMERIC_VERSION "${PROJECT_VERSION}")
         set(CMAKE_PROJECT_VERSION ${PROJECT_VERSION})  # cpack will use this to set the binary versions
     endif()
 else()
@@ -108,8 +110,9 @@ if(PROJECT_VERSION MATCHES "^([0-9][0-9][0-9][0-9])\\.([0-9][0-9][0-9][0-9]?)\\.
     endif()
 endif()
 
-# Parse PROJECT_VERSION to extract major, minor, and patch components
-if(PROJECT_VERSION MATCHES "([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+# Parse the numeric version, including the optional Windows revision.
+set(APOLLO_VERSION_REVISION 0)
+if(APOLLO_NUMERIC_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(\\.([0-9]+))?(-|$)")
     set(PROJECT_VERSION_MAJOR "${CMAKE_MATCH_1}")
     set(CMAKE_PROJECT_VERSION_MAJOR "${CMAKE_MATCH_1}")
 
@@ -118,6 +121,9 @@ if(PROJECT_VERSION MATCHES "([0-9]+)\\.([0-9]+)\\.([0-9]+)")
 
     set(PROJECT_VERSION_PATCH "${CMAKE_MATCH_3}")
     set(CMAKE_PROJECT_VERSION_PATCH "${CMAKE_MATCH_3}")
+    if(NOT "${CMAKE_MATCH_5}" STREQUAL "")
+        set(APOLLO_VERSION_REVISION "${CMAKE_MATCH_5}")
+    endif()
 endif()
 
 message("PROJECT_NAME: ${PROJECT_NAME}")

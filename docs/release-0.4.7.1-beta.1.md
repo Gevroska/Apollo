@@ -1,0 +1,2 @@
+- Fixed the blank pairing page. PIN and one-time passphrase pairing are available again.
+- Updated version reporting for the 0.4.7.1 prerelease. The dashboard identifies beta builds from the installed version.
