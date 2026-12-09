@@ -11,19 +11,23 @@ const webRoot = resolve(process.env.APOLLO_WEB_ROOT || 'build/assets/web');
 const requests = ['First test device', 'Second test device'].map((name, index) => ({
   name, token: String(index + 1).repeat(64), source: `192.0.2.${index + 1}`,
   fingerprint: String(index + 1).repeat(64), expires_in: 120,
+  notification_id: ['A', 'B'][index].repeat(64),
 }));
 
 test('the packaged pairing page opens both tabs and submits the selected request', { timeout: 45_000 }, async () => {
   const approvals = [];
   const otpRequests = [];
+  let pending = [];
+  let refreshCount = 0;
   const server = createServer(async (req, res) => {
     try {
       const { pathname } = new URL(req.url, 'http://127.0.0.1');
       if (pathname.startsWith('/api/')) {
+        if (pathname === '/api/pairing/requests') refreshCount++;
         const responses = {
           '/api/configLocale': { locale: 'en' },
           '/api/clients/list': { status: true, named_certs: [] },
-          '/api/pairing/requests': { status: true, requests },
+          '/api/pairing/requests': { status: true, requests: pending },
           '/api/pin': { status: true },
           '/api/otp': { status: true, otp: '4321', name: 'Apollo test host', ip: '192.0.2.10' },
         };
@@ -70,8 +74,15 @@ test('the packaged pairing page opens both tabs and submits the selected request
         const submit = page.getByRole('button', { name: 'Submit PIN to selected request' });
         await submit.waitFor({ state: 'visible' });
         assert.equal(await submit.isEnabled(), false);
+        await page.getByText('No pending PIN requests.', { exact: false }).waitFor();
+        pending = requests;
         await page.getByRole('radio', { name: /Second test device/ }).check();
-        await page.getByLabel('PIN shown on the selected device').fill('1234');
+        const pin = page.getByLabel('PIN shown on the selected device');
+        await pin.fill('1234');
+        const before = refreshCount;
+        await page.waitForResponse(response => response.url().endsWith('/api/pairing/requests'));
+        assert.ok(refreshCount > before);
+        assert.equal(await pin.inputValue(), '1234');
         await submit.click();
         await page.getByRole('status').filter({ hasText: 'PIN submitted' }).waitFor({ state: 'visible' });
         assert.deepEqual(approvals, [{ token: requests[1].token, pin: '1234', name: '' }]);
@@ -80,8 +91,22 @@ test('the packaged pairing page opens both tabs and submits the selected request
         await page.getByPlaceholder('One Time Passphrase').waitFor({ state: 'visible' });
         // Force a new document so this covers opening a PIN deep link directly.
         await page.goto('about:blank');
-        await page.goto(`${origin}/pin#PIN`);
+        await page.goto(`${origin}/pin#PIN?request=${requests[1].notification_id}`);
         await page.getByRole('heading', { name: 'Approve a pairing request' }).waitFor({ state: 'visible' });
+        await page.waitForFunction(() => document.activeElement?.id === 'pairing-pin');
+        assert.equal(await page.getByRole('radio', { name: /First test device/ }).isChecked(), false);
+        assert.equal(await page.getByRole('radio', { name: /Second test device/ }).isChecked(), true);
+        assert.equal(new URL(page.url()).hash, '#PIN');
+        assert.equal(approvals.length, 1);
+        await page.getByRole('radio', { name: /First test device/ }).check();
+        await pin.fill('5678');
+        await page.evaluate(id => { location.hash = `PIN?request=${id}`; }, requests[1].notification_id);
+        await page.waitForFunction(() => document.activeElement?.id === 'pairing-pin');
+        assert.equal(await page.getByRole('radio', { name: /Second test device/ }).isChecked(), true);
+        assert.equal(await pin.inputValue(), '');
+        await page.evaluate(id => { location.hash = `PIN?request=${id}`; }, 'C'.repeat(64));
+        await page.getByText('This pairing request is no longer pending.', { exact: false }).waitFor();
+        assert.equal(await pin.isEnabled(), false);
       } finally {
         assert.deepEqual(errors, [], 'The browser must mount the pairing page without runtime errors');
       }

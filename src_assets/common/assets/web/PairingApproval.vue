@@ -2,23 +2,24 @@
   <form class="form w-100" @submit.prevent="submit">
     <div class="card p-4 mb-4">
       <h2>Approve a pairing request</h2>
-      <p>Start pairing on your device, then refresh and select that exact request.
+      <p>Start pairing on your device, then select that exact request when it appears.
         Device names are supplied by the requester and are not verified. Check the source IP
         and certificate fingerprint; do not approve an unexpected or ambiguous request.</p>
       <button type="button" class="btn btn-secondary align-self-start mb-3"
-              :disabled="loading || sending" @click="refresh">Refresh requests</button>
+              :disabled="refreshing || sending" @click="refresh">Refresh requests</button>
       <p v-if="loading">Loading pending requests...</p>
       <p v-else-if="!requests.length">No pending PIN requests. Start pairing on your device first.</p>
+      <p v-if="listMessage" role="status" class="alert alert-warning">{{ listMessage }}</p>
       <label v-for="request in requests" :key="request.token" class="border rounded p-3 mb-2">
         <input type="radio" name="pairing-request" :value="request.token" v-model="selectedToken"
                :disabled="sending" @change="resetPin" />
         <strong class="ms-2">{{ request.name || 'Unnamed device' }}</strong>
         <div>Source IP: <code>{{ request.source }}</code></div>
         <div>Certificate SHA-256: <code class="text-break">{{ request.fingerprint }}</code></div>
-        <small>Expires in approximately {{ request.expires_in }} seconds from this refresh.</small>
+        <small>Expires in approximately {{ request.expires_in }} seconds.</small>
       </label>
       <label for="pairing-pin" class="mt-3">PIN shown on the selected device</label>
-      <input id="pairing-pin" class="form-control" v-model="pin" type="text" inputmode="numeric"
+      <input id="pairing-pin" ref="pinField" class="form-control" v-model="pin" type="text" inputmode="numeric"
              pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" required
              :disabled="!selectedToken || sending || loading" />
       <label for="pairing-name" class="mt-3">Optional device name</label>
@@ -33,15 +34,26 @@
 </template>
 
 <script>
+const refreshIntervalMs = 2000;
+const requestTimeoutMs = 5000;
+
 export default {
+  props: {
+    notificationRequest: { type: String, default: '' }
+  },
   emits: ['submitted'],
   data() {
-    return { requests: [], selectedToken: '', pin: '', name: '', loading: false,
-      sending: false, message: '', success: false, controller: null, destroyed: false };
+    return { requests: [], selectedToken: '', pin: '', name: '', loading: true,
+      refreshing: false, refreshTimer: null, pendingNotification: this.notificationRequest,
+      sending: false, message: '', success: false, listMessage: '', controller: null, destroyed: false };
   },
-  mounted() { this.refresh(); },
+  mounted() {
+    this.refresh();
+    this.refreshTimer = setInterval(this.refresh, refreshIntervalMs);
+  },
   beforeUnmount() {
     this.destroyed = true;
+    clearInterval(this.refreshTimer);
     this.controller?.abort();
     this.selectedToken = '';
     this.pin = '';
@@ -50,32 +62,57 @@ export default {
   methods: {
     resetPin() { this.pin = ''; this.message = ''; this.success = false; },
     async refresh() {
-      if (this.sending || this.loading || this.destroyed) return;
-      // A refresh never selects or silently retargets an approval.
-      this.selectedToken = '';
-      this.pin = '';
-      this.requests = [];
-      this.loading = true;
-      this.controller = new AbortController();
+      if (this.sending || this.refreshing || this.destroyed) return;
+      this.refreshing = true;
+      const controller = new AbortController();
+      this.controller = controller;
+      const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+      let focusPin = false;
       try {
         const response = await fetch('./api/pairing/requests', {
-          credentials: 'include', cache: 'no-store', signal: this.controller.signal
+          credentials: 'include', cache: 'no-store', signal: controller.signal
         });
         if (!response.ok) throw new Error('Request list unavailable');
         const body = await response.json();
         if (body.status !== true || !Array.isArray(body.requests) || body.requests.some(request =>
           !request || typeof request.token !== 'string' || !/^[0-9a-fA-F]{64}$/.test(request.token) ||
           typeof request.name !== 'string' || typeof request.source !== 'string' ||
-          typeof request.fingerprint !== 'string' || !Number.isFinite(request.expires_in))) {
+          typeof request.fingerprint !== 'string' || !Number.isFinite(request.expires_in) ||
+          typeof request.notification_id !== 'string' || !/^[0-9A-F]{64}$/.test(request.notification_id))) {
           throw new Error('Invalid request list');
         }
-        if (!this.destroyed) this.requests = body.requests;
-      } catch (error) {
-        if (!this.destroyed && error.name !== 'AbortError') {
+        if (this.destroyed || this.sending || controller.signal.aborted) return;
+        this.requests = body.requests;
+        this.listMessage = '';
+        if (this.pendingNotification) {
+          const target = this.requests.find(request => request.notification_id === this.pendingNotification);
+          this.pendingNotification = '';
+          if (target) {
+            this.selectedToken = target.token;
+            focusPin = true;
+          } else {
+            this.message = 'This pairing request is no longer pending. Start pairing again on your device.';
+          }
+        } else if (this.selectedToken && !this.requests.some(request => request.token === this.selectedToken)) {
+          this.selectedToken = '';
+          this.pin = '';
           this.success = false;
-          this.message = 'Could not load pending requests. Check your administrator session and refresh.';
+          this.message = 'The selected pairing request is no longer pending. Start pairing again on your device.';
         }
-      } finally { this.loading = false; this.controller = null; }
+      } catch (error) {
+        if (!this.destroyed && !this.sending) {
+          this.listMessage = 'Could not refresh pending requests. Check your administrator session.';
+        }
+      } finally {
+        clearTimeout(timeout);
+        this.loading = false;
+        this.refreshing = false;
+        if (this.controller === controller) this.controller = null;
+      }
+      if (focusPin) {
+        await this.$nextTick();
+        this.$refs.pinField?.focus();
+      }
     },
     async submit() {
       if (this.sending || this.loading || this.destroyed) return;
@@ -88,6 +125,7 @@ export default {
       // Snapshot the exact selection; never choose another request after failure.
       const payload = { token: request.token, pin: this.pin, name: this.name };
       this.sending = true;
+      this.controller?.abort();
       this.success = false;
       this.message = '';
       this.controller = new AbortController();

@@ -34,7 +34,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '0.4.7.1-beta.1'
+          $version = '0.4.7.1-beta.2'
           git merge-base --is-ancestor 8d789be463ef72cadb1ba16e202896b11ea7664b HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Release does not descend from the approved hotfix' }
           $changed = @(git diff --name-only 8d789be463ef72cadb1ba16e202896b11ea7664b HEAD -- third-party)
@@ -304,9 +304,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    # Explicit publication requested in the release-branch commit message.
+    # Stage a draft for VM qualification before making the prerelease public.
     # All existing validation/build/packaging gates remain mandatory via needs.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release/0.4.7.1' && contains(github.event.head_commit.message, '[publish-0.4.7.1-beta.1]')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/0.4.7.1' && contains(github.event.head_commit.message, '[stage-0.4.7.1-beta.2]')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -319,7 +319,7 @@ jobs:
         with:
           name: Apollo-${{ needs.build.outputs.version }}-windows
           path: release-artifacts
-      - name: Publish validated release
+      - name: Stage validated release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -331,7 +331,7 @@ jobs:
             gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > tag.json
           fi
           test "$(python -c 'import json; print(json.load(open("tag.json"))["object"]["sha"])')" = "$GITHUB_SHA"
-          test "$VERSION" = '0.4.7.1-beta.1'
+          test "$VERSION" = '0.4.7.1-beta.2'
           gh release create "$tag" \
             "release-artifacts/Apollo-$VERSION.exe" \
             release-artifacts/SHA256SUMS.txt \
@@ -340,5 +340,5 @@ jobs:
             release-artifacts/build-commit.txt \
             release-artifacts/npm-lock.sha256 \
             release-artifacts/npm-resolved-lock.json \
-            --verify-tag --title "Apollo $VERSION" --prerelease --latest=false \
-            --notes-file docs/release-0.4.7.1-beta.1.md
+            --verify-tag --title "Apollo $VERSION" --draft --prerelease --latest=false \
+            --notes-file docs/release-0.4.7.1-beta.2.md

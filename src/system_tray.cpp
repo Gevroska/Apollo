@@ -7,14 +7,17 @@
 
   #if defined(_WIN32)
     #define WIN32_LEAN_AND_MEAN
+    #include <windows.h>
     #include <accctrl.h>
     #include <aclapi.h>
+    #include <shellapi.h>
     #include "platform/windows/utils.h"
     #define TRAY_ICON WEB_DIR "images/apollo.ico"
     #define TRAY_ICON_PLAYING WEB_DIR "images/apollo-playing.ico"
     #define TRAY_ICON_PAUSING WEB_DIR "images/apollo-pausing.ico"
     #define TRAY_ICON_LOCKED WEB_DIR "images/apollo-locked.ico"
   #elif defined(__linux__) || defined(linux) || defined(__linux)
+    #include <libnotify/notify.h>
     #define TRAY_ICON SUNSHINE_TRAY_PREFIX "-tray"
     #define TRAY_ICON_PLAYING SUNSHINE_TRAY_PREFIX "-playing"
     #define TRAY_ICON_PAUSING SUNSHINE_TRAY_PREFIX "-pausing"
@@ -34,8 +37,14 @@
   #endif
 
   // standard includes
+  #include <algorithm>
+  #include <chrono>
   #include <csignal>
+  #include <cwchar>
+  #include <deque>
+  #include <mutex>
   #include <string>
+  #include <thread>
 
   // lib includes
   #include <boost/filesystem.hpp>
@@ -57,6 +66,132 @@ using namespace std::literals;
 // system_tray namespace
 namespace system_tray {
   static std::atomic<bool> tray_initialized = false;
+
+  struct pairing_notification {
+    std::string path;
+    std::string source;
+  };
+
+  #ifdef _WIN32
+  static constexpr UINT show_pairing_notifications = WM_APP + 1;
+  static constexpr UINT pairing_notification_event = WM_APP + 2;
+  static constexpr size_t max_pairing_notifications = 32;
+  static std::mutex pairing_notifications_mutex;
+  static HWND pairing_notification_window = nullptr;
+  static DWORD tray_thread_id = 0;
+  static std::atomic<bool> tray_stopping = false;
+  static std::thread tray_thread;
+  static std::deque<pairing_notification> queued_pairing_notifications;
+
+  struct displayed_pairing_notification {
+    UINT id;
+    std::string path;
+    std::chrono::steady_clock::time_point created;
+  };
+
+  // The tray thread owns the displayed notifications. Each shell icon ID keeps
+  // its original request even when Windows queues multiple clicks or balloons.
+  static std::deque<displayed_pairing_notification> displayed_pairing_notifications;
+  static UINT next_notification_id = 1;
+  static HICON pairing_notification_icon = nullptr;
+  static bool owns_pairing_icon = false;
+
+  static NOTIFYICONDATAW pairing_icon(HWND window, UINT id) {
+    NOTIFYICONDATAW icon {};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = window;
+    icon.uID = id;
+    return icon;
+  }
+
+  static void delete_pairing_icon(HWND window, UINT id) {
+    auto icon = pairing_icon(window, id);
+    Shell_NotifyIconW(NIM_DELETE, &icon);
+  }
+
+  static LRESULT CALLBACK pairing_notification_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    switch (message) {
+      case show_pairing_notifications: {
+        std::deque<pairing_notification> notifications;
+        {
+          std::lock_guard lock {pairing_notifications_mutex};
+          notifications.swap(queued_pairing_notifications);
+        }
+        QUERY_USER_NOTIFICATION_STATE state;
+        if (SHQueryUserNotificationState(&state) != S_OK || state != QUNS_ACCEPTS_NOTIFICATIONS) return 0;
+        for (auto &notification : notifications) {
+          if (displayed_pairing_notifications.size() == max_pairing_notifications) {
+            delete_pairing_icon(window, displayed_pairing_notifications.front().id);
+            displayed_pairing_notifications.pop_front();
+          }
+          auto icon = pairing_icon(window, next_notification_id++);
+          icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+          icon.uCallbackMessage = pairing_notification_event;
+          icon.hIcon = pairing_notification_icon;
+          wcscpy(icon.szTip, L"Apollo pairing request");
+          if (!Shell_NotifyIconW(NIM_ADD, &icon)) continue;
+          icon.uFlags = NIF_INFO;
+          icon.dwInfoFlags = NIIF_INFO;
+          wcscpy(icon.szInfoTitle, L"Incoming Pairing Request");
+          const std::wstring source(notification.source.begin(), notification.source.end());
+          swprintf(icon.szInfo, std::size(icon.szInfo), L"%ls\nClick to enter the PIN in Apollo.", source.c_str());
+          if (!Shell_NotifyIconW(NIM_MODIFY, &icon)) {
+            delete_pairing_icon(window, icon.uID);
+            continue;
+          }
+          displayed_pairing_notifications.push_back({icon.uID, std::move(notification.path), std::chrono::steady_clock::now()});
+        }
+        return 0;
+      }
+      case pairing_notification_event: {
+        const bool open_request = lparam == NIN_BALLOONUSERCLICK || lparam == WM_LBUTTONUP;
+        if (open_request || lparam == NIN_BALLOONHIDE) {
+          const auto entry = std::find_if(displayed_pairing_notifications.begin(), displayed_pairing_notifications.end(),
+            [wparam](const auto &notification) { return notification.id == wparam; });
+          if (entry != displayed_pairing_notifications.end()) {
+            auto path = std::move(entry->path);
+            delete_pairing_icon(window, entry->id);
+            displayed_pairing_notifications.erase(entry);
+            if (open_request) launch_ui_with_path(std::move(path));
+          }
+        }
+        return 0;
+      }
+      case WM_TIMER:
+        while (!displayed_pairing_notifications.empty() &&
+               std::chrono::steady_clock::now() - displayed_pairing_notifications.front().created >= 3min) {
+          delete_pairing_icon(window, displayed_pairing_notifications.front().id);
+          displayed_pairing_notifications.pop_front();
+        }
+        return 0;
+      case WM_DESTROY:
+        for (const auto &notification : displayed_pairing_notifications) {
+          delete_pairing_icon(window, notification.id);
+        }
+        displayed_pairing_notifications.clear();
+        if (owns_pairing_icon) DestroyIcon(pairing_notification_icon);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+  }
+
+  static HWND create_pairing_notification_window() {
+    WNDCLASSW cls {};
+    cls.lpfnWndProc = pairing_notification_proc;
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpszClassName = L"ApolloPairingNotifications";
+    if (!RegisterClassW(&cls)) return nullptr;
+    const auto window = CreateWindowExW(0, cls.lpszClassName, nullptr, 0, 0, 0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
+    if (!window) return nullptr;
+    pairing_notification_icon = ExtractIconA(cls.hInstance, TRAY_ICON_LOCKED, 0);
+    owns_pairing_icon = reinterpret_cast<UINT_PTR>(pairing_notification_icon) > 1;
+    if (!owns_pairing_icon) {
+      pairing_notification_icon = LoadIconW(nullptr, MAKEINTRESOURCEW(32516));
+    }
+    SetTimer(window, 1, 15000, nullptr);
+    return window;
+  }
+  #endif
 
   void tray_open_ui_cb(struct tray_menu *item) {
     BOOST_LOG(info) << "Opening UI from system tray"sv;
@@ -190,7 +325,8 @@ namespace system_tray {
     // Wait for the shell to be initialized before registering the tray icon.
     // This ensures the tray icon works reliably after a logoff/logon cycle.
     while (GetShellWindow() == nullptr) {
-      Sleep(1000);
+      if (tray_stopping) return 0;
+      Sleep(100);
     }
   #endif
 
@@ -201,10 +337,40 @@ namespace system_tray {
       BOOST_LOG(info) << "System tray created"sv;
     }
 
+  #ifdef _WIN32
+    {
+      std::lock_guard lock {pairing_notifications_mutex};
+      if (!tray_stopping) {
+        MSG message;
+        PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+        tray_thread_id = GetCurrentThreadId();
+        pairing_notification_window = create_pairing_notification_window();
+        tray_initialized = true;
+      }
+    }
+    // Both the main tray icon and request-specific icons use this thread.
+    MSG message;
+    while (!tray_stopping && GetMessageW(&message, nullptr, 0, 0) > 0) {
+      TranslateMessage(&message);
+      DispatchMessageW(&message);
+    }
+    HWND window;
+    {
+      std::lock_guard lock {pairing_notifications_mutex};
+      window = pairing_notification_window;
+      pairing_notification_window = nullptr;
+      tray_thread_id = 0;
+      queued_pairing_notifications.clear();
+      tray_initialized = false;
+    }
+    if (window) DestroyWindow(window);
+    tray_exit();
+  #else
     tray_initialized = true;
     while (tray_loop(1) == 0) {
       BOOST_LOG(debug) << "System tray loop"sv;
     }
+  #endif
 
     return 0;
   }
@@ -235,14 +401,27 @@ namespace system_tray {
       tray.menu[1].text = nullptr;
     }
 
-    std::thread tray_thread(system_tray);
-    tray_thread.detach();
+    #ifdef _WIN32
+    tray_thread = std::thread(system_tray);
+    #else
+    std::thread(system_tray).detach();
+    #endif
   #endif
   }
 
   int end_tray() {
+  #ifdef _WIN32
+    {
+      std::lock_guard lock {pairing_notifications_mutex};
+      tray_stopping = true;
+      tray_initialized = false;
+      if (tray_thread_id) PostThreadMessageW(tray_thread_id, WM_QUIT, 0, 0);
+    }
+    if (tray_thread.joinable()) tray_thread.join();
+  #else
     tray_initialized = false;
     tray_exit();
+  #endif
     return 0;
   }
 
@@ -353,26 +532,41 @@ namespace system_tray {
     tray_update(&tray);
   }
 
-  void update_tray_require_pin() {
+  void update_tray_require_pin(const std::string &request_id, const std::string &source) {
     if (!tray_initialized) {
       return;
     }
 
-    tray.notification_title = NULL;
-    tray.notification_text = NULL;
-    tray.notification_cb = NULL;
-    tray.notification_icon = NULL;
-    tray.icon = TRAY_ICON;
-    tray_update(&tray);
-    tray.icon = TRAY_ICON;
-    tray.notification_title = "Incoming Pairing Request";
-    tray.notification_text = "Click here to complete the pairing process";
-    tray.notification_icon = TRAY_ICON_LOCKED;
-    tray.tooltip = PROJECT_NAME;
-    tray.notification_cb = []() {
-      launch_ui_with_path("/pin#PIN");
-    };
-    tray_update(&tray);
+    auto path = "/pin#PIN?request=" + request_id;
+  #ifdef _WIN32
+    std::lock_guard lock {pairing_notifications_mutex};
+    if (!pairing_notification_window) return;
+    if (queued_pairing_notifications.size() == max_pairing_notifications) {
+      queued_pairing_notifications.pop_front();
+    }
+    queued_pairing_notifications.push_back({std::move(path), source});
+    PostMessageW(pairing_notification_window, show_pairing_notifications, 0, 0);
+  #elif defined(__linux__) || defined(linux) || defined(__linux)
+    g_main_context_invoke_full(nullptr, G_PRIORITY_DEFAULT, [](gpointer data) -> gboolean {
+      if (!tray_initialized || !notify_is_initted()) return G_SOURCE_REMOVE;
+      const auto &request = *static_cast<pairing_notification *>(data);
+      // Some notification daemons omit a dismissal event. Keep only the newest
+      // pairing notification on this platform, including its original action.
+      static NotifyNotification *current = nullptr;
+      if (current) {
+        notify_notification_close(current, nullptr);
+        g_object_unref(current);
+      }
+      const auto text = request.source + "\nClick to enter the PIN in Apollo.";
+      current = notify_notification_new("Incoming Pairing Request", text.c_str(), TRAY_ICON_LOCKED);
+      notify_notification_add_action(current, "default", "Enter PIN", [](NotifyNotification *, char *, gpointer path) {
+        launch_ui_with_path(*static_cast<std::string *>(path));
+      }, new std::string(request.path), [](gpointer path) { delete static_cast<std::string *>(path); });
+      notify_notification_show(current, nullptr);
+      return G_SOURCE_REMOVE;
+    }, new pairing_notification {std::move(path), source},
+       [](gpointer data) { delete static_cast<pairing_notification *>(data); });
+  #endif
   }
 
   void

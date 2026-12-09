@@ -257,8 +257,10 @@ int main(int argc, char *argv[]) {
   task_pool.start(1);
 
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-  // create tray thread and detach it
   system_tray::run_tray();
+  auto tray_cleanup = util::fail_guard([]() {
+    system_tray::end_tray();
+  });
 #endif
 
   // Create signal handler after logging has been initialized
@@ -419,6 +421,7 @@ int main(int argc, char *argv[]) {
   // stop system tray
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   system_tray::end_tray();
+  tray_cleanup.disable();
 #endif
 
 #ifdef WIN32

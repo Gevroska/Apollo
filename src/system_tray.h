@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include <string>
+
 /**
  * @brief Handles the system tray icon and notification system.
  */
@@ -76,9 +78,11 @@ namespace system_tray {
   update_tray_launch_error(std::string app_name, int exit_code);
 
   /**
-   * @brief Spawns a notification for PIN Pairing. Clicking it opens the PIN Web UI Page
+   * @brief Opens the specified pending PIN request when its notification is clicked.
+   * @param request_id A non-authorizing identifier for this notification.
+   * @param source The network address that requested pairing.
    */
-  void update_tray_require_pin();
+  void update_tray_require_pin(const std::string &request_id, const std::string &source);
 
   void update_tray_paired(std::string device_name);
 

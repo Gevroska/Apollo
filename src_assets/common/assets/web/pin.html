@@ -27,7 +27,8 @@
         <a class="nav-link" :class="{active: currentTab === '#PIN'}" href="#PIN" @click.prevent="switchTab('PIN')">{{ $t('pin.pin_pairing') }}</a>
       </li>
     </ul>
-    <pairing-approval v-if="currentTab === '#PIN'" @submitted="pairingSubmitted"></pairing-approval>
+    <pairing-approval v-if="currentTab === '#PIN'" :key="notificationNavigation"
+      :notification-request="notificationRequest" @submitted="pairingSubmitted"></pairing-approval>
     <form v-else class="form d-flex flex-column align-items-center" @submit.prevent="requestOTP">
       <div class="card flex-column d-flex p-4 mb-4">
         <div v-show="editingHost || (otp && hostAddr)" id="qrRef"></div>
@@ -352,6 +353,8 @@
       platform: '',
       editingHost: false,
       currentTab: location.hash || '#OTP',
+      notificationRequest: '',
+      notificationNavigation: 0,
       otp: '',
       passphrase: '',
       otpMessage: '',
@@ -392,7 +395,22 @@
     created() {
       this.refreshClients();
     },
+    mounted() {
+      this.openNotificationRequest();
+      window.addEventListener('hashchange', this.openNotificationRequest);
+    },
+    beforeUnmount() {
+      window.removeEventListener('hashchange', this.openNotificationRequest);
+    },
     methods: {
+      openNotificationRequest() {
+        const match = /^#PIN\?request=([0-9A-F]{64})$/.exec(location.hash);
+        if (!match) return;
+        this.notificationNavigation++;
+        this.notificationRequest = match[1];
+        this.currentTab = '#PIN';
+        history.replaceState(history.state, '', '#PIN');
+      },
       switchTab(currentTab) {
         location.hash = currentTab;
         const clients = this.clients;

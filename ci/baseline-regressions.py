@@ -42,6 +42,8 @@ namespace rtsp_stream::test {
 """
         else:
             old = '#include <mutex>\n#include "protocol_test.h"\n' + old
+            # The old handler has no request ID for the current tray API.
+            old = old.replace('system_tray::update_tray_require_pin();', '')
             old += """
 namespace nvhttp {
   nlohmann::json pending_pairings() { return nlohmann::json::array(); }

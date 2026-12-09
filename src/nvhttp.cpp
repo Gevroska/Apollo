@@ -158,6 +158,10 @@ namespace nvhttp {
   constexpr auto PAIR_SESSION_TTL = 180s;
   constexpr auto PAIR_RATE_TTL = 600s;
 
+  static std::string pairing_notification_id(const std::string &approval_token) {
+    return util::hex(crypto::hash(approval_token), true).to_string();
+  }
+
   struct pairing_rate_t {
     double tokens = 8;
     std::chrono::steady_clock::time_point updated;
@@ -922,12 +926,14 @@ namespace nvhttp {
         }
         getservercert(*sess, tree, pin);
       } else {
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-        system_tray::update_tray_require_pin();
-#endif
         response->close_connection_after_response = true;
         sess->async_insert_pin.response = std::move(response);
         fg.disable();
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+        const auto notification_id = pairing_notification_id(sess->approval_token);
+        lock.unlock();
+        system_tray::update_tray_require_pin(notification_id, source);
+#endif
       }
       return;
     }
@@ -977,6 +983,7 @@ namespace nvhttp {
       if (awaiting_pin(*sess)) {
         requests.push_back({
           {"token", sess->approval_token},
+          {"notification_id", pairing_notification_id(sess->approval_token)},
           {"name", sess->client.name},
           {"source", sess->source},
           {"fingerprint", sess->certificate_fingerprint},

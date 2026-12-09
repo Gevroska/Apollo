@@ -1,0 +1,2 @@
+- Pending PIN pairing requests now appear automatically. Apollo preserves the selected device and PIN while the request is pending.
+- Clicking a pairing notification opens the PIN tab, selects the corresponding device, and focuses the PIN field.
