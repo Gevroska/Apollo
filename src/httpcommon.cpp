@@ -5,7 +5,9 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <utility>
 
 // lib includes
@@ -15,6 +17,7 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
 #include <curl/curl.h>
+#include <nlohmann/json.hpp>
 #include <Simple-Web-Server/server_http.hpp>
 #include <Simple-Web-Server/server_https.hpp>
 
@@ -30,6 +33,10 @@
 #include "process.h"
 #include "rtsp.h"
 #include "utility.h"
+
+#ifdef _WIN32
+  #include <windows.h>
+#endif
 
 namespace http {
   using namespace std::literals;
@@ -68,25 +75,67 @@ namespace http {
   }
 
   int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
-    pt::ptree outputTree;
+    std::lock_guard lock {state_file_mutex};
+    try {
+      // Property trees turn device flags, permission masks and empty arrays into strings.
+      auto state = nlohmann::json::object();
+      if (fs::exists(file)) {
+        std::ifstream input(file);
+        state = nlohmann::json::parse(input);
+        if (!state.is_object()) {
+          BOOST_LOG(error) << "Expected an object in the credentials file"sv;
+          return -1;
+        }
+      }
 
-    if (fs::exists(file)) {
-      try {
-        pt::read_json(file, outputTree);
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read user credentials: "sv << e.what();
+      const auto salt = crypto::rand_alphabet(16);
+      state["username"] = username;
+      state["salt"] = salt;
+      state["password"] = util::hex(crypto::hash(password + salt)).to_string();
+      // Finish the write beside the original before replacing the shared file.
+      const auto target = fs::weakly_canonical(fs::absolute(file));
+      const auto temporary = target.parent_path() / ("apollo-" + uuid_util::uuid_t::generate().string() + ".tmp");
+      const auto contents = state.dump(4);
+#ifdef _WIN32
+      // MinGW's wide-path ofstream does not support exclusive creation.
+      auto out = _wfopen(temporary.c_str(), L"wbx");
+#else
+      auto out = std::fopen(temporary.c_str(), "wbx");
+#endif
+      if (!out) {
+        BOOST_LOG(error) << "Could not create a temporary credentials file"sv;
         return -1;
       }
-    }
-
-    auto salt = crypto::rand_alphabet(16);
-    outputTree.put("username", username);
-    outputTree.put("salt", salt);
-    outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
-    try {
-      pt::write_json(file, outputTree);
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
+      auto cleanup = util::fail_guard([&]() {
+        if (out) std::fclose(out);
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
+      });
+#ifndef _WIN32
+      fs::permissions(temporary, fs::perms::owner_read | fs::perms::owner_write);
+#endif
+      const auto written = std::fwrite(contents.data(), 1, contents.size(), out);
+      const auto closed = std::fclose(out);
+      out = nullptr;
+      if (written != contents.size() || closed != 0) {
+        BOOST_LOG(error) << "Could not finish writing credentials"sv;
+        return -1;
+      }
+#ifdef _WIN32
+      // Preserve the existing file's Windows access controls.
+      if (fs::exists(target)) {
+        if (!ReplaceFileW(target.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr)) {
+          BOOST_LOG(error) << "Could not replace the credentials file: "sv << GetLastError();
+          return -1;
+        }
+      } else
+#endif
+      {
+        fs::rename(temporary, target);
+      }
+      cleanup.disable();
+    } catch (const std::exception &) {
+      BOOST_LOG(error) << "Unable to update the credentials file"sv;
       return -1;
     }
 
@@ -113,6 +162,7 @@ namespace http {
   }
 
   int reload_user_creds(const std::string &file) {
+    std::lock_guard lock {state_file_mutex};
     pt::ptree inputTree;
     try {
       pt::read_json(file, inputTree);

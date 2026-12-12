@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include <mutex>
+
 // lib includes
 #include <curl/curl.h>
 
@@ -13,6 +15,9 @@
 #include "uuid.h"
 
 namespace http {
+
+  // Credentials and paired devices share a JSON file by default.
+  inline std::mutex state_file_mutex;
 
   int init();
   int create_creds(const std::string &pkey, const std::string &cert);

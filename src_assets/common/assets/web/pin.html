@@ -210,6 +210,7 @@
   import PairingApproval from './PairingApproval.vue'
 
   let resetOTPTimeout = null;
+  let otpGeneration = 0;
   const qrContainer = document.createElement('div');
   qrContainer.className = "mb-2 p-2 bg-white"
   const qrCode = new QRCode(qrContainer);
@@ -348,21 +349,18 @@
 
   let currentEditingClient = null;
 
+  const otpFields = () => ({
+    editingHost: false, otp: '', passphrase: '', otpMessage: '', otpStatus: 'warning',
+    deviceName: '', hostAddr: '', hostPort: '', hostName: ''
+  });
+
   const data = () => {
     return {
       platform: '',
-      editingHost: false,
+      ...otpFields(),
       currentTab: location.hash || '#OTP',
       notificationRequest: '',
       notificationNavigation: 0,
-      otp: '',
-      passphrase: '',
-      otpMessage: '',
-      otpStatus: 'warning',
-      deviceName: '',
-      hostAddr: '',
-      hostPort: '',
-      hostName: '',
       permissionGroups,
       clients: [],
       showApplyMessage: false,
@@ -400,12 +398,22 @@
       window.addEventListener('hashchange', this.openNotificationRequest);
     },
     beforeUnmount() {
+      this.resetOTP();
       window.removeEventListener('hashchange', this.openNotificationRequest);
     },
     methods: {
+      resetOTP() {
+        // Ignore late responses as well as expiry timers from the previous OTP.
+        otpGeneration++;
+        clearTimeout(resetOTPTimeout);
+        resetOTPTimeout = null;
+        Object.assign(this, otpFields());
+        qrCode.clear();
+      },
       openNotificationRequest() {
         const match = /^#PIN\?request=([0-9A-F]{64})$/.exec(location.hash);
         if (!match) return;
+        this.resetOTP();
         this.notificationNavigation++;
         this.notificationRequest = match[1];
         this.currentTab = '#PIN';
@@ -413,10 +421,9 @@
       },
       switchTab(currentTab) {
         location.hash = currentTab;
-        const clients = this.clients;
-        Object.assign(this, data(), { clients });
-        hostInfoCache = null;
-        clearTimeout(resetOTPTimeout);
+        this.resetOTP();
+        this.notificationRequest = '';
+        this.currentTab = location.hash;
       },
       editHost() {
         this.editingHost = !this.editingHost;
@@ -433,6 +440,12 @@
       },
       requestOTP() {
         if (this.editingHost) return;
+        const generation = ++otpGeneration;
+        clearTimeout(resetOTPTimeout);
+        resetOTPTimeout = null;
+        this.otp = '';
+        this.otpMessage = '';
+        qrCode.clear();
 
         fetch("./api/otp", {
           credentials: 'include',
@@ -444,6 +457,7 @@
         })
         .then(resp => resp.json())
         .then(resp => {
+          if (generation !== otpGeneration) return;
           if (!resp.status) {
             this.otpMessage = resp.message
             this.otpStatus = 'danger'
@@ -473,23 +487,26 @@
           if (this.hostAddr) {
             updateQR(this.deepLink);
 
-            if (resetOTPTimeout !== null) clearTimeout(resetOTPTimeout)
             resetOTPTimeout = setTimeout(() => {
-              Object.assign(this, data(), {
-                otp: this.i18n.t('pin.otp_expired'),
-                otpMessage: this.i18n.t('pin.otp_expired_msg')
-              })
-              resetOTPTimeout = null
+              if (generation !== otpGeneration) return;
+              this.resetOTP();
+              this.otp = this.i18n.t('pin.otp_expired');
+              this.otpMessage = this.i18n.t('pin.otp_expired_msg');
             }, 3 * 60 * 1000)
 
             if (!isLocalHost) {
               setTimeout(() => {
-                if (window.confirm(this.i18n.t('pin.otp_pair_now'))) {
+                if (generation === otpGeneration && window.confirm(this.i18n.t('pin.otp_pair_now'))) {
                   window.open(this.deepLink);
                 }
               }, 0)
             }
           }
+        })
+        .catch(() => {
+          if (generation !== otpGeneration) return;
+          this.otpStatus = 'danger';
+          this.otpMessage = 'Could not generate a new PIN. Please try again.';
         })
       },
       clickedApplyBanner() {

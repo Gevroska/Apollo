@@ -1,0 +1,4 @@
+- Changing the administrator password now preserves paired devices and their permissions. Apollo can also start with device settings affected by earlier password changes.
+- Opening a pairing notification keeps the selected device and PIN intact when a previous one-time passphrase expires.
+- Switching pairing requests clears the optional device name.
+- Windows update buttons now download the installer directly from Gevroska/Apollo. Beta notifications respect your preference.

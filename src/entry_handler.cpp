@@ -37,13 +37,12 @@ void launch_ui_with_path(std::string path) {
 
 namespace args {
   int creds(const char *name, int argc, char *argv[]) {
-    if (argc < 2 || argv[0] == "help"sv || argv[1] == "help"sv) {
+    if (argc != 2) {
       help(name);
+      return argc == 1 && argv[0] == "help"sv ? 0 : 1;
     }
 
-    http::save_user_creds(config::sunshine.credentials_file, argv[0], argv[1]);
-
-    return 0;
+    return http::save_user_creds(config::sunshine.credentials_file, argv[0], argv[1]) == 0 ? 0 : 1;
   }
 
   int help(const char *name) {

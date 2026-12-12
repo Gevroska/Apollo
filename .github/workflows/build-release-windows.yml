@@ -34,7 +34,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '0.4.7.1-beta.2'
+          $version = '0.4.7.1-beta.3'
           git merge-base --is-ancestor 8d789be463ef72cadb1ba16e202896b11ea7664b HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Release does not descend from the approved hotfix' }
           $changed = @(git diff --name-only 8d789be463ef72cadb1ba16e202896b11ea7664b HEAD -- third-party)
@@ -192,7 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           set +e
-          build-tests/tests/test_sunshine.exe --gtest_filter='-*AudioTest*:*MouseHIDTest*:*EncoderTest*:RtspSecurity.*:PairingHttp.*:LaunchProtocol.*:StreamControlSecurity.*:*PairingTest*' --gtest_output=xml:validation/hotfix-regression.xml
+          build-tests/tests/test_sunshine.exe --gtest_filter='-*AudioTest*:*MouseHIDTest*:*EncoderTest*:RtspSecurity.*:PairingHttp.*:PairingState.*:LaunchProtocol.*:StreamControlSecurity.*:*PairingTest*' --gtest_output=xml:validation/hotfix-regression.xml
           result=$?
           set -e
           test "$result" -le 1
@@ -306,7 +306,7 @@ jobs:
   release:
     # Stage a draft for VM qualification before making the prerelease public.
     # All existing validation/build/packaging gates remain mandatory via needs.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release/0.4.7.1' && contains(github.event.head_commit.message, '[stage-0.4.7.1-beta.2]')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/0.4.7.1' && contains(github.event.head_commit.message, '[stage-0.4.7.1-beta.3]')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -331,7 +331,7 @@ jobs:
             gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > tag.json
           fi
           test "$(python -c 'import json; print(json.load(open("tag.json"))["object"]["sha"])')" = "$GITHUB_SHA"
-          test "$VERSION" = '0.4.7.1-beta.2'
+          test "$VERSION" = '0.4.7.1-beta.3'
           gh release create "$tag" \
             "release-artifacts/Apollo-$VERSION.exe" \
             release-artifacts/SHA256SUMS.txt \
@@ -341,4 +341,4 @@ jobs:
             release-artifacts/npm-lock.sha256 \
             release-artifacts/npm-resolved-lock.json \
             --verify-tag --title "Apollo $VERSION" --draft --prerelease --latest=false \
-            --notes-file docs/release-0.4.7.1-beta.2.md
+            --notes-file docs/release-0.4.7.1-beta.3.md

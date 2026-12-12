@@ -38,6 +38,7 @@ test('refresh preserves PIN entry while the exact request remains pending', asyn
   context.requests = [request('a'), request('b')];
   context.selectedToken = request('b').token;
   context.pin = '5338';
+  context.name = 'Second device';
   const original = globalThis.fetch;
   try {
     globalThis.fetch = async () => ({ ok: true, json: async () => ({
@@ -46,6 +47,7 @@ test('refresh preserves PIN entry while the exact request remains pending', asyn
     await context.refresh();
     assert.equal(context.selectedToken, request('b').token);
     assert.equal(context.pin, '5338');
+    assert.equal(context.name, 'Second device');
   } finally { globalThis.fetch = original; }
 });
 test('notification selects its exact request once and never falls back when it expires', async () => {
@@ -58,10 +60,12 @@ test('notification selects its exact request once and never falls back when it e
     assert.equal(context.selectedToken, request('b').token);
     assert.equal(context.focusCount, 1);
     context.pin = '5338';
+    context.name = 'Expired device';
     requests = [request('a')];
     await context.refresh();
     assert.equal(context.selectedToken, '');
     assert.equal(context.pin, '');
+    assert.equal(context.name, '');
     assert.match(context.message, /no longer pending/);
     assert.equal(context.focusCount, 1);
   } finally { globalThis.fetch = original; }
@@ -91,6 +95,7 @@ test('submission uses the selected token, not the first or matching device name'
     };
     await context.submit(); assert.equal(context.success, true);
     assert.deepEqual(context.events, ['submitted']);
+    assert.equal(context.name, '');
     assert.equal(context.selectedToken, ''); assert.equal(context.pin, '');
   } finally { globalThis.fetch = original; }
 });
@@ -106,11 +111,13 @@ test('stale selection cannot submit or fall back to another request', async () =
 test('refused approval is never retried or retargeted automatically', async () => {
   const context = instance(); context.requests = [request('a'), request('b')];
   context.selectedToken = request('a').token; context.pin = '5338';
+  context.name = 'Refused device';
   const original = globalThis.fetch; let calls = 0;
   try {
     globalThis.fetch = async () => { calls++; return { ok: true, json: async () => ({ status: false }) }; };
     await context.submit(); assert.equal(calls, 1); assert.equal(context.success, false);
     assert.equal(context.selectedToken, ''); assert.equal(context.requests.length, 0);
+    assert.equal(context.name, '');
     assert.equal(context.events.length, 0);
   } finally { globalThis.fetch = original; }
 });

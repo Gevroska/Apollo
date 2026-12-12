@@ -7,9 +7,96 @@
 
 // lib imports
 #include <curl/curl.h>
+#include <filesystem>
+#include <fstream>
 
 // local imports
 #include <src/httpcommon.h>
+#include <src/config.h>
+#include <src/protocol_test.h>
+
+extern const std::string PUBLIC_CERT;
+namespace nvhttp {
+  void load_state();
+}
+
+namespace {
+  struct PairingState : testing::Test {
+    const std::string path = (std::filesystem::temp_directory_path() /
+      ("apollo-state-" + uuid_util::uuid_t::generate().string() + ".json")).string();
+    const std::string previous_path = config::nvhttp.file_state;
+    const std::string previous_id = http::unique_id;
+    const uuid_util::uuid_t previous_uuid = http::uuid;
+
+    void SetUp() override {
+      config::nvhttp.file_state = path;
+    }
+
+    void TearDown() override {
+      nvhttp::test::reset();
+      config::nvhttp.file_state = previous_path;
+      http::unique_id = previous_id;
+      http::uuid = previous_uuid;
+      std::filesystem::remove(path);
+    }
+  };
+}
+
+TEST_F(PairingState, CredentialChangesPreserveTypedState) {
+  using json = nlohmann::json;
+  const json device = {{"name", "Test"}, {"cert", PUBLIC_CERT}, {"perm", 256},
+    {"allow_client_commands", false}, {"always_use_virtual_display", true}, {"enable_legacy_ordering", false},
+    {"do", json::array({{{"cmd", "test"}, {"elevated", false}}})}, {"undo", json::array()}};
+  const json root = {{"uniqueid", uuid_util::uuid_t::generate().string()}, {"named_devices", json::array({device})}};
+  std::ofstream(path) << json {{"root", root}, {"extra", nullptr}};
+  ASSERT_EQ(http::save_user_creds(path, "first", "fixture"), 0);
+  ASSERT_EQ(http::save_user_creds(path, "second", "changed"), 0);
+  const auto saved = json::parse(std::ifstream(path));
+  EXPECT_EQ(saved.at("root"), root);
+  EXPECT_TRUE(saved.at("extra").is_null());
+  EXPECT_EQ(saved.at("username"), "second");
+  ASSERT_NO_THROW(nvhttp::load_state());
+  const auto clients = nvhttp::get_all_clients();
+  ASSERT_EQ(clients.size(), 1u);
+  EXPECT_EQ(clients.at(0).at("perm"), 256);
+  EXPECT_EQ(clients.at(0).at("allow_client_commands"), false);
+}
+
+TEST_F(PairingState, RecoversStringifiedDevicesWithoutExpandingPermissions) {
+  using json = nlohmann::json;
+  json device = {{"cert", PUBLIC_CERT}, {"enable_legacy_ordering", "false"},
+    {"allow_client_commands", "false"}, {"always_use_virtual_display", "true"},
+    {"do", json::array({{{"cmd", "test"}, {"elevated", "false"}}})}};
+  json root = {{"uniqueid", uuid_util::uuid_t::generate().string()}, {"named_devices", ""}};
+  std::ofstream(path) << json {{"root", root}};
+  ASSERT_NO_THROW(nvhttp::load_state());
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+  for (const auto &mask : json::array({"256", "0", "256x", "-1", "4294967296", -1, 1.5, true, nullptr})) {
+    device["perm"] = mask;
+    root["named_devices"] = json::array({device});
+    std::ofstream(path) << json {{"root", root}};
+    ASSERT_NO_THROW(nvhttp::load_state());
+    const auto clients = nvhttp::get_all_clients();
+    ASSERT_EQ(clients.size(), 1u);
+    const auto &client = clients.at(0);
+    EXPECT_EQ(client.at("perm"), mask == "256" ? 256 : 0);
+    EXPECT_EQ(client.at("enable_legacy_ordering"), false);
+    EXPECT_EQ(client.at("allow_client_commands"), false);
+    EXPECT_EQ(client.at("always_use_virtual_display"), true);
+    EXPECT_EQ(client.at("do").at(0).at("elevated"), false);
+  }
+}
+
+TEST_F(PairingState, RefusesToOverwriteInvalidState) {
+  for (const std::string contents : {"{", "[]", "null", "{} trailing"}) {
+    std::ofstream(path) << contents;
+    EXPECT_NE(http::save_user_creds(path, "test", "fixture"), 0);
+    std::ifstream input(path);
+    std::string unchanged;
+    std::getline(input, unchanged);
+    EXPECT_EQ(unchanged, contents);
+  }
+}
 
 struct UrlEscapeTest: testing::TestWithParam<std::tuple<std::string, std::string>> {};
 

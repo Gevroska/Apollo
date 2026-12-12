@@ -1,3 +1,6 @@
+const repository = 'Gevroska/Apollo';
+export const releasesApi = `https://api.github.com/repos/${repository}/releases`;
+
 class ApolloVersion {
   constructor(release = null, version = null) {
     if (release) {
@@ -18,6 +21,16 @@ class ApolloVersion {
     this.versionMinor = this.versionParts ? this.versionParts[1] : null;
     this.versionPatch = this.versionParts ? this.versionParts[2] : null;
     this.isPrerelease = Number.isFinite(this.versionParts?.[4]);
+  }
+
+  downloadUrl(platform) {
+    const releases = `https://github.com/${repository}/releases`;
+    const tag = encodeURIComponent(this.version);
+    const installer = `${releases}/download/${tag}/Apollo-${tag.replace(/^v/, '')}.exe`;
+    if (platform === 'windows' && this.release?.assets?.some(asset => asset.browser_download_url === installer)) {
+      return installer;
+    }
+    return `${releases}/tag/${tag}`;
   }
 
   parseVersion(version) {

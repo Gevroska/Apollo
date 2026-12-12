@@ -1196,9 +1196,10 @@ namespace confighttp {
             (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
           if (newPassword.empty() || newPassword != confirmPassword)
             errors.push_back("Password Mismatch");
-          else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
+          else if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) ||
+                   http::reload_user_creds(config::sunshine.credentials_file)) {
+            errors.push_back("Could not save or reload credentials");
+          } else {
             sessionCookie.clear(); // force re-login
             output_tree["status"] = true;
           }

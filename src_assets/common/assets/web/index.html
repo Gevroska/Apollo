@@ -46,7 +46,7 @@
               <div class="my-2">
                 <p>{{ $t('index.new_pre_release') }}</p>
               </div>
-              <a class="btn btn-success m-1" :href="preReleaseVersion.release.html_url" target="_blank">{{ $t('index.download') }}</a>
+              <a class="btn btn-success m-1" :href="preReleaseVersion.downloadUrl(platform)" target="_blank">{{ $t('index.download') }}</a>
             </div>
             <pre><b>{{preReleaseVersion.release.name}}</b></pre>
             <pre>{{preReleaseVersion.release.body}}</pre>
@@ -58,7 +58,7 @@
               <div class="my-2">
                 <p>{{ $t('index.new_stable') }}</p>
               </div>
-              <a class="btn btn-success m-1" :href="githubVersion.release.html_url" target="_blank">{{ $t('index.download') }}</a>
+              <a class="btn btn-success m-1" :href="githubVersion.downloadUrl(platform)" target="_blank">{{ $t('index.download') }}</a>
             </div>
             <h3>{{githubVersion.release.name}}</h3>
             <pre>{{githubVersion.release.body}}</pre>
@@ -80,7 +80,7 @@
   import Navbar from './Navbar.vue'
   import ClientCard from './ClientCard.vue'
   import ResourceCard from './ResourceCard.vue'
-  import ApolloVersion from './apollo_version'
+  import ApolloVersion, { releasesApi } from './apollo_version'
 
   console.log("Hello, Apollo!")
   let app = createApp({
@@ -92,6 +92,7 @@
     data() {
       return {
         version: null,
+        platform: '',
         githubVersion: null,
         notifyPreReleases: false,
         preReleaseVersion: null,
@@ -102,14 +103,15 @@
     async created() {
       try {
         let config = await fetch("./api/config").then((r) => r.json());
-        this.notifyPreReleases = config.notify_pre_releases;
+        this.platform = config.platform;
+        this.notifyPreReleases = /^(enabled?|true|yes|on|1)$/i.test(String(config.notify_pre_releases).trim());
         this.version = new ApolloVersion(null, config.version);
         console.log("Version: ", this.version.version)
-        this.githubVersion = new ApolloVersion(await fetch("https://api.github.com/repos/ClassicOldSong/Apollo/releases/latest").then((r) => r.json()), null);
-        console.log("GitHub Version: ", this.githubVersion.version)
-        if (this.githubVersion) {
-          this.preReleaseVersion = new ApolloVersion((await fetch("https://api.github.com/repos/ClassicOldSong/Apollo/releases").then((r) => r.json())).find(release => release.prerelease), null);
-          console.log("Pre-Release Version: ", this.preReleaseVersion.version)
+        this.githubVersion = new ApolloVersion(await fetch(`${releasesApi}/latest`).then(r => r.json()));
+        if (this.notifyPreReleases) {
+          const releases = await fetch(releasesApi).then(r => r.json());
+          const beta = releases.find(release => release.prerelease && !release.draft);
+          if (beta) this.preReleaseVersion = new ApolloVersion(beta);
         }
       } catch (e) {
         console.error(e);

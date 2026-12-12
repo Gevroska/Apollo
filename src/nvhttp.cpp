@@ -6,6 +6,8 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <charconv>
+#include <cstdint>
 #include <filesystem>
 #include <cctype>
 #include <mutex>
@@ -256,6 +258,7 @@ namespace nvhttp {
   }
 
   void save_state() {
+    std::lock_guard lock {http::state_file_mutex};
     nlohmann::json root = nlohmann::json::object();
     // If the state file exists, try to read it.
     if (fs::exists(config::nvhttp.file_state)) {
@@ -338,7 +341,36 @@ namespace nvhttp {
     }
   }
 
+  // Older credential saves converted every scalar to text. Only absent fields
+  // use the legacy defaults. Malformed values must never expand permissions.
+  static PERM stored_permissions(const nlohmann::json &device) {
+    const auto value = device.find("perm");
+    if (value == device.end()) return PERM::_all;
+    uint32_t mask = 0;
+    if (value->is_number_unsigned()) {
+      const auto number = value->get<uint64_t>();
+      if (number > UINT32_MAX) return PERM::_no;
+      mask = static_cast<uint32_t>(number);
+    } else if (value->is_string()) {
+      const auto &text = value->get_ref<const std::string &>();
+      if (text.empty() || (text.size() > 1 && text.front() == '0')) return PERM::_no;
+      const auto end = text.data() + text.size();
+      const auto result = std::from_chars(text.data(), end, mask);
+      if (result.ec != std::errc {} || result.ptr != end) return PERM::_no;
+    } else {
+      return PERM::_no;
+    }
+    return static_cast<PERM>(mask) & PERM::_all;
+  }
+
+  static bool stored_flag(const nlohmann::json &device, const char *key, bool legacy_default) {
+    const auto value = device.find(key);
+    if (value == device.end()) return legacy_default;
+    return *value == true || *value == "true";
+  }
+
   void load_state() {
+    std::lock_guard lock {http::state_file_mutex};
     if (!fs::exists(config::nvhttp.file_state)) {
       BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
       http::unique_id = uuid_util::uuid_t::generate().string();
@@ -392,15 +424,17 @@ namespace nvhttp {
     // Import from the new format.
     if (root.contains("named_devices")) {
       for (auto &el : root["named_devices"]) {
+        // Property trees also serialized an empty device array as "".
+        if (!el.is_object()) continue;
         auto named_cert_p = std::make_shared<crypto::named_cert_t>();
         named_cert_p->name = el.value("name", "");
         named_cert_p->cert = el.value("cert", "");
         named_cert_p->uuid = el.value("uuid", "");
         named_cert_p->display_mode = el.value("display_mode", "");
-        named_cert_p->perm = (PERM)(util::get_non_string_json_value<uint32_t>(el, "perm", (uint32_t)PERM::_all)) & PERM::_all;
-        named_cert_p->enable_legacy_ordering = el.value("enable_legacy_ordering", true);
-        named_cert_p->allow_client_commands = el.value("allow_client_commands", true);
-        named_cert_p->always_use_virtual_display = el.value("always_use_virtual_display", false);
+        named_cert_p->perm = stored_permissions(el);
+        named_cert_p->enable_legacy_ordering = stored_flag(el, "enable_legacy_ordering", true);
+        named_cert_p->allow_client_commands = stored_flag(el, "allow_client_commands", true);
+        named_cert_p->always_use_virtual_display = stored_flag(el, "always_use_virtual_display", false);
         // Load command entries for "do" and "undo" keys.
         named_cert_p->do_cmds = extract_command_entries(el, "do");
         named_cert_p->undo_cmds = extract_command_entries(el, "undo");
@@ -2069,6 +2103,7 @@ namespace nvhttp::test {
     map_id_sess.clear();
     pairing_rates.clear();
     client_root.named_devices.clear();
+    cert_chain.clear();
     one_time_pin.clear();
     otp_passphrase.clear();
     otp_device_name.clear();

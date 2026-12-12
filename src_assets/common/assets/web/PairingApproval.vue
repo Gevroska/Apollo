@@ -12,7 +12,7 @@
       <p v-if="listMessage" role="status" class="alert alert-warning">{{ listMessage }}</p>
       <label v-for="request in requests" :key="request.token" class="border rounded p-3 mb-2">
         <input type="radio" name="pairing-request" :value="request.token" v-model="selectedToken"
-               :disabled="sending" @change="resetPin" />
+               :disabled="sending" @change="resetEntry" />
         <strong class="ms-2">{{ request.name || 'Unnamed device' }}</strong>
         <div>Source IP: <code>{{ request.source }}</code></div>
         <div>Certificate SHA-256: <code class="text-break">{{ request.fingerprint }}</code></div>
@@ -24,7 +24,7 @@
              :disabled="!selectedToken || sending || loading" />
       <label for="pairing-name" class="mt-3">Optional device name</label>
       <input id="pairing-name" class="form-control mb-3" v-model="name" type="text" maxlength="256"
-             :disabled="sending" />
+             :disabled="!selectedToken || sending || loading" />
       <button class="btn btn-primary" :disabled="!selectedToken || loading || sending">
         Submit PIN to selected request
       </button>
@@ -56,11 +56,12 @@ export default {
     clearInterval(this.refreshTimer);
     this.controller?.abort();
     this.selectedToken = '';
-    this.pin = '';
+    this.clearEntry();
     this.requests = [];
   },
   methods: {
-    resetPin() { this.pin = ''; this.message = ''; this.success = false; },
+    clearEntry() { this.pin = ''; this.name = ''; },
+    resetEntry() { this.clearEntry(); this.message = ''; this.success = false; },
     async refresh() {
       if (this.sending || this.refreshing || this.destroyed) return;
       this.refreshing = true;
@@ -95,8 +96,7 @@ export default {
           }
         } else if (this.selectedToken && !this.requests.some(request => request.token === this.selectedToken)) {
           this.selectedToken = '';
-          this.pin = '';
-          this.success = false;
+          this.resetEntry();
           this.message = 'The selected pairing request is no longer pending. Start pairing again on your device.';
         }
       } catch (error) {
@@ -150,7 +150,7 @@ export default {
         this.sending = false;
         this.controller = null;
         this.selectedToken = '';
-        this.pin = '';
+        this.clearEntry();
         this.requests = [];
       }
     }
